@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1d2027">
+  <title>KnowPilot 工作台</title>
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <script src="/assets/workspace.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">K</span><span>KnowPilot</span></div>
+    <nav aria-label="工作台">
+      <button type="button" data-view="chat" aria-current="page"><span class="nav-icon icon-chat" aria-hidden="true"></span>对话</button>
+      <button type="button" data-view="knowledge"><span class="nav-icon icon-knowledge" aria-hidden="true"></span>知识库</button>
+      <button type="button" data-view="tasks"><span class="nav-icon icon-tasks" aria-hidden="true"></span>待办</button>
+      <button type="button" data-view="settings"><span class="nav-icon icon-settings" aria-hidden="true"></span>模型设置</button>
+    </nav>
+    <div class="sessions">
+      <div class="between"><h2>会话</h2><button type="button" id="new-session" aria-label="新建会话">＋</button></div>
+      <div id="sessions"></div>
+      <button type="button" id="more-sessions" hidden>加载更多</button>
+    </div>
+    <a class="api-link" href="/docs" target="_blank" rel="noopener">API 文档 ↗</a>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <div><h1 id="page-title">Agent 对话</h1></div>
+      <div class="top-status"><span id="model-badge" class="tag" hidden></span><span id="connection" class="connection" role="status">检查 API</span></div>
+    </header>
+    <div id="notice" role="status" aria-atomic="true" hidden></div>
+
+    <section id="chat" class="chat-grid" aria-label="Agent 对话">
+      <div class="panel chat-panel">
+        <div class="panel-header between"><h2 id="chat-title">新对话</h2><span id="run-state" class="tag">就绪</span></div>
+        <div id="chat-log" class="chat-log" tabindex="0" aria-label="消息记录">
+          <div id="welcome" class="welcome">
+            <h2>开始一轮对话</h2>
+            <p>用已上传的文档提问，或根据资料创建待办。</p>
+            <div class="actions">
+              <button type="button" class="secondary" id="open-knowledge">去知识库上传</button>
+              <button id="load-example" type="button" class="link-button">导入报销示例</button>
+            </div>
+          </div>
+          <div id="messages" aria-live="polite"></div>
+        </div>
+        <form id="compose" class="compose">
+          <div class="prompts" aria-label="示例问题">
+            <button type="button" data-prompt="报销制度里要求提交哪些材料？">查询报销制度</button>
+            <button type="button" data-intent="knowledge_task" data-prompt="报销制度里要求提交哪些材料？并创建待办：提交报销材料">检索并创建待办</button>
+            <button type="button" data-prompt="列出待办">列出待办</button>
+          </div>
+          <label class="sr-only" for="message">给 KnowPilot 发消息</label>
+          <textarea id="message" rows="2" maxlength="4000" placeholder="输入问题或交给 Agent 一项任务…" required></textarea>
+          <div class="between compose-footer">
+            <fieldset class="mode-switch" id="compose-mode">
+              <legend class="sr-only">本轮操作</legend>
+              <label><input type="radio" name="intent" value="answer" checked> 问答</label>
+              <label><input type="radio" name="intent" value="direct_task"> 直接建待办</label>
+              <label><input type="radio" name="intent" value="knowledge_task"> 依据资料建待办</label>
+            </fieldset>
+            <button class="primary" type="submit">发送 ↑</button>
+          </div>
+          <p id="mode-hint" class="muted mode-hint">查资料时先查知识库，公开问题未命中会自动补查。</p>
+        </form>
+      </div>
+      <aside class="panel trace-panel">
+        <div class="panel-header"><h2>执行轨迹</h2></div>
+        <div class="trace-content" id="trace"><p class="muted">发送消息后，这里会显示模型调用、工具结果和文档引用。</p></div>
+      </aside>
+    </section>
+
+    <section id="knowledge" class="resource-grid" aria-label="知识库" hidden>
+      <div class="panel">
+        <div class="panel-header"><h2>已索引文档</h2></div>
+        <div class="panel-content">
+          <form id="document-filter" class="inline-form">
+            <label class="sr-only" for="keyword">按标题筛选</label>
+            <input id="keyword" maxlength="160" placeholder="按标题筛选">
+            <button class="secondary" type="submit">筛选</button>
+          </form>
+          <div id="documents" class="resource-list"></div>
+          <button type="button" class="secondary more" id="more-documents" hidden>加载更多文档</button>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <div class="panel-header"><h2>导入文档</h2></div>
+          <div class="panel-content">
+            <form id="upload" class="field-stack">
+              <label>选择 UTF-8 文档（.txt、.md、.markdown）<input type="file" name="file" accept=".txt,.md,.markdown" required></label>
+              <button class="primary" type="submit">上传并索引</button>
+            </form>
+            <details class="paste">
+              <summary>粘贴文档内容</summary>
+              <form id="paste-document" class="field-stack">
+                <label>标题<input name="title" maxlength="160" required></label>
+                <label>正文（Markdown）<textarea name="content" rows="5" maxlength="60000" required></textarea></label>
+                <button class="primary" type="submit">保存并索引</button>
+              </form>
+            </details>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-header"><h2>检索测试</h2></div>
+          <div class="panel-content">
+            <form id="search" class="inline-form">
+              <label class="sr-only" for="query">检索问题</label>
+              <input id="query" maxlength="1000" placeholder="例如：报销材料" required>
+              <button class="secondary" type="submit">检索</button>
+            </form>
+            <div id="hits" class="resource-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tasks" class="resource-grid" aria-label="待办" hidden>
+      <div class="panel">
+        <div class="panel-header between">
+          <h2>待办列表</h2>
+          <label class="sr-only" for="task-filter">按状态筛选</label>
+          <select id="task-filter"><option value="">全部状态</option><option value="pending">待处理</option><option value="in_progress">进行中</option><option value="completed">已完成</option></select>
+        </div>
+        <div class="panel-content">
+          <div id="task-list" class="resource-list"></div>
+          <button type="button" class="secondary more" id="more-tasks" hidden>加载更多待办</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-header"><h2>手动创建待办</h2></div>
+        <form id="create-task" class="panel-content field-stack">
+          <label>标题<input name="title" maxlength="160" required></label>
+          <label>截止日期<input type="date" name="due_on"></label>
+          <label>说明<textarea name="description" rows="4" maxlength="2000"></textarea></label>
+          <button type="submit" class="primary">创建待办</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="settings" aria-label="模型设置" hidden>
+      <form id="models-form" autocomplete="off">
+        <div class="panel config-intro">
+          <div>
+            <p class="muted">配置模型连接。测试通过后，保存以应用到新请求。</p>
+          </div>
+          <button id="siliconflow" class="secondary" type="button">填入硅基流动配置</button>
+        </div>
+        <div class="config-grid">
+          <section class="panel model-card" data-channel="chat">
+            <div class="panel-header model-heading"><h2>对话模型</h2><p class="muted">回答问题、调用工具</p>
+              <button type="button" class="secondary model-probe" data-test-channel="chat" disabled>测试对话模型</button>
+              <p class="model-probe-result" data-test-result="chat" role="status" hidden></p>
+            </div>
+            <div class="panel-content field-stack">
+              <label>接口类型<select name="chat-provider"><option value="mock">Mock 演示</option><option value="openai">OpenAI 兼容接口</option></select></label>
+              <div data-credentials class="field-stack" hidden>
+                <label>Base URL<input name="chat-url" type="url" maxlength="500" placeholder="https://api.siliconflow.cn/v1"></label>
+                <label>模型 ID<input name="chat-model" maxlength="160" placeholder="复制平台上支持 Function Calling 的完整模型 ID"></label>
+                <label>API Key<input name="chat-key" type="password" autocomplete="new-password" maxlength="512"></label>
+              </div>
+            </div>
+          </section>
+          <section class="panel model-card" data-channel="embedding">
+            <div class="panel-header model-heading"><h2>向量模型</h2><p class="muted">文档索引、语义检索</p>
+              <button type="button" class="secondary model-probe" data-test-channel="embedding" disabled>测试向量模型</button>
+              <p class="model-probe-result" data-test-result="embedding" role="status" hidden></p>
+            </div>
+            <div class="panel-content field-stack">
+              <label>接口类型<select name="embedding-provider"><option value="mock">Mock 演示</option><option value="openai">OpenAI 兼容接口</option></select></label>
+              <div data-credentials class="field-stack" hidden>
+                <label>Base URL<input name="embedding-url" type="url" maxlength="500" placeholder="https://api.siliconflow.cn/v1"></label>
+                <label>模型 ID<input name="embedding-model" maxlength="160" placeholder="BAAI/bge-large-zh-v1.5" aria-describedby="embedding-model-note"></label>
+                <p class="field-note" id="embedding-model-note">填写 Embeddings 模型，例如硅基流动的 <code>BAAI/bge-large-zh-v1.5</code>。</p>
+                <label>API Key<input name="embedding-key" type="password" autocomplete="new-password" maxlength="512"></label>
+                <label class="toggle"><input name="reuse-key" type="checkbox"> 使用对话模型的 API Key（同一 Base URL）</label>
+              </div>
+            </div>
+          </section>
+          <section class="panel model-card">
+            <div class="panel-header model-heading"><h2>公开搜索凭证</h2>
+              <button type="button" class="secondary model-probe" data-test-channel="web_search" disabled>测试搜索服务</button>
+              <p class="model-probe-result" data-test-result="web_search" role="status" hidden></p>
+            </div>
+            <div class="panel-content field-stack">
+              <label>百度千帆 API Key<input name="web-key" type="password" maxlength="512" autocomplete="new-password"></label>
+              <p class="field-note">保存后使用百度搜索自动补查公开信息。</p>
+            </div>
+          </section>
+        </div>
+        <div class="panel panel-content config-footer">
+          <p class="muted">保存后新请求立即生效。更换向量模型后，可在知识库重建旧文档的索引。</p>
+          <div class="actions">
+            <button id="test-models" class="secondary" type="button" disabled>测试连接</button>
+            <button type="submit" class="primary" disabled>保存配置</button>
+          </div>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <dialog id="document-preview" aria-labelledby="preview-title">
+    <form method="dialog" class="panel-header between"><h2 id="preview-title">文档详情</h2><button class="secondary">关闭</button></form>
+    <div class="panel-content" id="preview-content"></div>
+  </dialog>
+  <dialog id="task-editor" aria-labelledby="task-editor-title">
+    <form method="dialog" class="panel-header between"><h2 id="task-editor-title">待办详情</h2><button class="secondary">关闭</button></form>
+    <form id="edit-task" class="panel-content field-stack">
+      <label>标题<input name="title" maxlength="160" required></label>
+      <label>截止日期<input type="date" name="due_on"></label>
+      <label>状态<select name="status"><option value="pending">待处理</option><option value="in_progress">进行中</option><option value="completed">已完成</option></select></label>
+      <label>说明<textarea name="description" rows="5" maxlength="2000"></textarea></label>
+      <p id="task-editor-error" class="dialog-error" role="alert" hidden></p>
+      <div class="actions"><button class="primary" type="submit">保存修改</button><button id="delete-task" class="danger" type="button">删除待办</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

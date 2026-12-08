@@ -1,0 +1,22 @@
+name: knowpilot
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: knowpilot
+      POSTGRES_USER: knowpilot
+      POSTGRES_PASSWORD: knowpilot
+    ports:
+      - "127.0.0.1:${KNOWPILOT_POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "knowpilot", "-d", "knowpilot"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
