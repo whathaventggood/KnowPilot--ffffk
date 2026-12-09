@@ -1,5 +1,17 @@
 # KnowPilot MVP 进度
 
+## 完整 RAG 演示资料（2026-12-09）
+
+- 新增 `examples/knowledge/` 中 20 篇虚构公司资料，17250 字符，按当前规则生成 29 个片段。包含现行报销和住宿规则、已废止的旧版、未批准草案、驻场延期例外、采购资产及人事/研发/运维场景。
+- 页面与新对话欢迎区可逐篇导入整套资料，显示进度；固定来源名支持串行重复导入与中断续传，不删除其他文档。手动改动默认保留，CLI 的 `--update` 可显式恢复样本；未修改文档在索引配置变化时重新索引。
+- 新增只读资料目录接口 `/demo-knowledge/documents`。导入使用既有文档上传、分片、Embedding 和写库链路，没有预埋检索结果。
+- 新增 `scripts.seed_knowledge`、12 个问题/16 项证据的 `scripts.evaluate_rag`，以及 `docs/RAG_DEMO.md` 的人工核对答案。候选片段短语覆盖率与生成答案质量分开报告，不声称已测出线上指标。
+- 测试模式为确定性 MockEmbedding + SQLite，验证上传、分片正文、来源、重复导入、修改保留、向量失败续传及重建索引；SQLite 不验证 pgvector 运算。评测报告的缺失证据统计用 HTTP MockTransport 验证。
+- `UV_CACHE_DIR=/tmp/knowpilot-uv-cache NO_PROXY=localhost,127.0.0.1 uv run --offline python -m pytest -q tests/test_demo_knowledge.py tests/test_multiturn.py tests/test_recovery.py tests/test_streaming.py tests/test_task_workflow.py --tb=short`：58 passed，1 skipped（PostgreSQL 不可连接）。
+- 全套 `uv run --offline python -m pytest -q --tb=no`（同上环境变量）：67 passed，1 skipped，2 failed，5 errors。7 个未通过项依赖当前环境不能连接的 PostgreSQL。
+- Ruff、修改 Python 文件格式、`node --check app/web/workspace.js` 与 `git diff --check` 均通过。
+- 实际运行 `uv run --offline python -m scripts.seed_knowledge`：连接本机服务被环境以 `Operation not permitted` 拒绝，没有完成运行数据库导入。真实 Embedding 检索覆盖与真实模型回答尚未验收；启动后可点击页面导入或运行脚本完成。
+
 ## 开发计划
 
 1. 搭建 Python、Compose 和 Alembic，落地七张数据表。

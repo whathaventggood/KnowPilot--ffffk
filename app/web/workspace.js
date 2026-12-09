@@ -784,20 +784,74 @@ newSession.addEventListener("click", () => runAction(newSession, async () => {
   $("#message").focus();
 }));
 
-const example = $("#load-example");
-example.addEventListener("click", () => runAction(example, async () => {
-  const doc = await api("/documents", {
-    method: "POST",
-    json: {
-      title: "公司报销制度（演示）",
-      format: "markdown",
-      content: "## 报销制度\n报销材料包括电子发票与付款凭证。请在付款后 30 天内通过财务系统提交报销申请。差旅报销另需提交行程单。",
-    },
-  });
-  example.hidden = true;
-  notice(`已导入文档 #${doc.id}，可以开始提问。`);
-  if (view === "knowledge") await documents.load();
-}));
+let importingDemo = false;
+const demoButtons = [$("#load-example"), $("#load-demo-knowledge")];
+async function importDemoKnowledge() {
+  if (importingDemo) return;
+  importingDemo = true;
+  for (const control of demoButtons) control.disabled = true;
+  const status = $("#demo-import-status");
+  let completed = 0;
+  let total = 0;
+  const counts = { created: 0, skipped: 0, reindexed: 0, preserved: 0 };
+  try {
+    status.textContent = "正在读取演示资料…";
+    const samples = await api("/demo-knowledge/documents");
+    total = samples.length;
+    const existing = new Map();
+    for (let offset = 0; ; offset += 100) {
+      const page = await api(`/documents?limit=100&offset=${offset}`);
+      for (const doc of page.items) {
+        if (!doc.source_name) continue;
+        if (!existing.has(doc.source_name)) existing.set(doc.source_name, []);
+        existing.get(doc.source_name).push(doc);
+      }
+      if (page.items.length < 100) break;
+    }
+    for (const sample of samples) {
+      const progress = `[${completed + 1}/${total}] 正在索引「${sample.title}」`;
+      status.textContent = progress;
+      notice(progress);
+      const matches = existing.get(sample.source_name) || [];
+      if (matches.length > 1) throw new Error(`来源 ${sample.source_name} 存在重复记录，请先核对。`);
+      const summary = matches[0];
+      if (summary) {
+        const doc = await api(`/documents/${summary.id}`);
+        if (doc.title !== sample.title || doc.content !== sample.content || doc.format !== sample.format) {
+          counts.preserved += 1;
+        } else if (summary.needs_reindex) {
+          await api(`/documents/${summary.id}/reindex`, { method: "POST" });
+          counts.reindexed += 1;
+        } else {
+          counts.skipped += 1;
+        }
+      } else {
+        const form = new FormData();
+        form.set("file", new File([sample.content], sample.source_name, { type: "text/markdown" }));
+        form.set("title", sample.title);
+        await api("/documents/upload", { method: "POST", body: form });
+        counts.created += 1;
+      }
+      completed += 1;
+    }
+    const result = `演示资料处理完成：新增 ${counts.created} 篇，已有 ${counts.skipped} 篇，重建索引 ${counts.reindexed} 篇，保留手动修改 ${counts.preserved} 篇。`;
+    status.textContent = result;
+    notice(result);
+    if (view === "knowledge") {
+      $("#keyword").value = "";
+      await documents.load();
+    }
+  } catch (error) {
+    status.textContent = `已完成 ${completed}/${total} 篇。${error.message} 已完成的文档保留，可再次点击继续。`;
+    throw new Error(status.textContent);
+  } finally {
+    importingDemo = false;
+    for (const control of demoButtons) control.disabled = false;
+  }
+}
+for (const control of demoButtons) {
+  control.addEventListener("click", () => runAction(control, importDemoKnowledge));
+}
 
 onSubmit("#document-filter", () => documents.load());
 onSubmit("#upload", async (form) => {

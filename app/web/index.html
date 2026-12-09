@@ -41,7 +41,7 @@
             <p>用已上传的文档提问，或根据资料创建待办。</p>
             <div class="actions">
               <button type="button" class="secondary" id="open-knowledge">去知识库上传</button>
-              <button id="load-example" type="button" class="link-button">导入报销示例</button>
+              <button id="load-example" type="button" class="link-button">导入完整演示知识库</button>
             </div>
           </div>
           <div id="messages" aria-live="polite"></div>
@@ -51,6 +51,8 @@
             <button type="button" data-prompt="报销制度里要求提交哪些材料？">查询报销制度</button>
             <button type="button" data-intent="knowledge_task" data-prompt="报销制度里要求提交哪些材料？并创建待办：提交报销材料">检索并创建待办</button>
             <button type="button" data-prompt="列出待办">列出待办</button>
+            <button type="button" data-prompt="按星舟科技现行制度，北京客户延期驻场要补哪些材料？每晚450元住3晚，住宿超标合计多少？请区分现行制度、旧版和草案，引用实际依据。">跨文档差旅问答</button>
+            <button type="button" data-intent="knowledge_task" data-prompt="客户于2026-12-10 15:00确认北京驻场延期。请依据KP-TRIP-27创建补交延期材料的待办，在说明中列明三项材料、精确截止时间并引用依据。">依据延期规则建待办</button>
           </div>
           <label class="sr-only" for="message">给 KnowPilot 发消息</label>
           <textarea id="message" rows="2" maxlength="4000" placeholder="输入问题或交给 Agent 一项任务…" required></textarea>
@@ -89,6 +91,9 @@
         <div class="panel">
           <div class="panel-header"><h2>导入文档</h2></div>
           <div class="panel-content">
+            <p class="muted">没有测试材料？可导入 20 篇虚构公司资料，包含现行制度、历史版本、草案和项目说明。</p>
+            <button id="load-demo-knowledge" type="button" class="secondary">导入演示知识库</button>
+            <p id="demo-import-status" class="muted" role="status" aria-live="polite"></p>
             <form id="upload" class="field-stack">
               <label>选择 UTF-8 文档（.txt、.md、.markdown）<input type="file" name="file" accept=".txt,.md,.markdown" required></label>
               <button class="primary" type="submit">上传并索引</button>

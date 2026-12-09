@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app.agent.events import RunEvent, RunEventBroker
+from app.demo_knowledge import DemoDocument, load_demo_documents
 from app.errors import AppError
 from app.model_settings import Channel, ModelsInput, ModelsRead, test_models
 from app.runtime import Runtime
@@ -95,6 +96,12 @@ Offset = Annotated[int, Query(ge=0, le=2_147_483_647)]
 def health() -> dict[str, str]:
     # 探测 API 进程是否能响应请求。
     return {"status": "ok"}
+
+
+@router.get("/demo-knowledge/documents", tags=["documents"])
+def demo_documents() -> list[DemoDocument]:
+    # 仅读取项目随附的虚构资料；真正导入仍走已有上传、分片和 Embedding 流程。
+    return load_demo_documents()
 
 
 @router.post("/documents", tags=["documents"], status_code=201)

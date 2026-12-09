@@ -1,0 +1,74 @@
+[
+  {
+    "id": "current_hotel",
+    "question": "星舟科技现行北京住宿上限是多少？不要采用2025年旧版或2027年草案。",
+    "evidence": [{"file": "02_travel.md", "text": "每人每晚 420 元"}]
+  },
+  {
+    "id": "expense_deadline",
+    "question": "星舟科技报销付款后多少天提交，要附哪些材料？",
+    "evidence": [{"file": "01_finance.md", "text": "30 个自然日"}]
+  },
+  {
+    "id": "internal_process_code",
+    "question": "KP-TRIP-27客户驻场延期的补交时限和三项材料是什么？",
+    "evidence": [{"file": "03_travel_exception.md", "text": "96 小时"}]
+  },
+  {
+    "id": "extension_and_hotel",
+    "question": "北京客户驻场延期KP-TRIP-27，需要补哪些材料，住宿每晚450元是否超标？",
+    "evidence": [
+      {"file": "03_travel_exception.md", "text": "更新后的出差审批单"},
+      {"file": "02_travel.md", "text": "每人每晚 420 元"}
+    ]
+  },
+  {
+    "id": "procurement_and_asset",
+    "question": "采购一台3000元笔记本电脑需要几家报价，验收和资产登记怎么做？",
+    "evidence": [
+      {"file": "06_procurement.md", "text": "正好 3000 元按两家报价"},
+      {"file": "07_assets.md", "text": "签署领用单"}
+    ]
+  },
+  {
+    "id": "onboarding_and_exam",
+    "question": "实习生首周入职必修和安全测试有什么要求，82分如何补测？",
+    "evidence": [
+      {"file": "08_onboarding.md", "text": "5 个工作日"},
+      {"file": "17_training.md", "text": "达到 85 分合格"}
+    ]
+  },
+  {
+    "id": "temporary_access",
+    "question": "临时排障权限单次最长多少小时，2026-12-10 13:00开通最晚何时回收？",
+    "evidence": [{"file": "09_access.md", "text": "当日 21:00"}]
+  },
+  {
+    "id": "meal_exception",
+    "question": "工作日加班到21点且满2小时，晚餐52元，但当天已领出差同餐次餐补，能重复报吗？",
+    "evidence": [{"file": "12_overtime.md", "text": "不得重复申领"}]
+  },
+  {
+    "id": "release_and_incident",
+    "question": "发布后持续5分钟错误率超过2%如何处理，服务恢复后多久交复盘？",
+    "evidence": [
+      {"file": "14_release.md", "text": "持续 5 分钟错误率超过 2%"},
+      {"file": "15_incident.md", "text": "2 个工作日内提交复盘"}
+    ]
+  },
+  {
+    "id": "retired_policy",
+    "question": "2025年旧版报销时限和北京住宿标准分别是多少，这些旧规则现在有效吗？",
+    "evidence": [{"file": "04_finance_retired.md", "text": "60 个自然日"}]
+  },
+  {
+    "id": "draft_status",
+    "question": "2027年差旅调整草案的500元住宿标准是否已经批准生效？",
+    "evidence": [{"file": "05_travel_draft.md", "text": "草案，未批准、未生效"}]
+  },
+  {
+    "id": "project_specific_fact",
+    "question": "北辰项目BEICHEN-RAG资料冻结日和内部演示日是哪两天？",
+    "evidence": [{"file": "20_project.md", "text": "2026-12-22"}]
+  }
+]
