@@ -2,11 +2,27 @@ import json
 import re
 from typing import Any
 
-from app.providers import ChatReply, ToolCall
+from app.providers import ChatDelta, ChatReply, ToolCall, ToolCallDelta
 
 
 class MockChat:
     """Small deterministic script for the demo. It does not interpret arbitrary instructions."""
+
+    def stream(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]):
+        # 把确定性回复切成小片，和真实供应商走同一条事件聚合链。它不是前端模拟打字。
+        reply = self.complete(messages, tools)
+        if reply.reasoning_content:
+            yield ChatDelta(reasoning_content=reply.reasoning_content)
+        if reply.content:
+            for start in range(0, len(reply.content), 6):
+                yield ChatDelta(content=reply.content[start : start + 6])
+        for index, call in enumerate(reply.tool_calls):
+            # 真实接口会分片发送 id、名称和实参，这里也拆成三段以覆盖聚合逻辑。
+            yield ChatDelta(tool_call=ToolCallDelta(index, call.id, None, None))
+            yield ChatDelta(tool_call=ToolCallDelta(index, None, call.name, None))
+            yield ChatDelta(tool_call=ToolCallDelta(index, None, None, call.arguments))
+        if reply.usage:
+            yield ChatDelta(usage=reply.usage)
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ChatReply:
         # 用固定规则模拟多轮调用。先产生工具请求，收到工具回执后再给结果或发起下一次调用。

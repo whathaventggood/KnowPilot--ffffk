@@ -24,17 +24,25 @@ uv run uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
 
 试跑一轮时，先在「对话」页点「导入报销示例」，选择「查询报销制度」并发送。再选「检索并创建待办」并发送。第二条示例会切到「依据资料建待办」，按查到的报销制度创建。右侧展开执行轨迹，可查看 `search_knowledge` 和 `create_task` 的真实结果，并点击待办编号查看状态。默认 Mock 按固定规则运行，可用示例体验流程。
 
-直接建待办可输入「2027 年 1 月 1 日买苹果」。这类明确请求直接写入待办，无需模型或知识库。相对日期按 `KNOWPILOT_TIME_ZONE` 解析，默认 `Asia/Shanghai`。复杂或有歧义的请求交给对话模型提取或澄清。
+直接建待办可输入「2027 年 1 月 1 日买苹果」。这类明确请求直接写入待办，无需模型或知识库。相对日期按 `KNOWPILOT_TIME_ZONE` 解析，默认 `Asia/Shanghai`。复杂或有歧义的请求交给对话模型提取或澄清；该模式可以读取同一会话此前的对话来补全用户已说明的事项，但写权限始终只取当前请求。
 
 ### 联网补查
 
 查资料时先检索内部知识库。未命中或召回的片段无法提供依据时，符合公开补查条件的问题会自动查询公开网页。内部事项、含认证信息的内容、知识库检索失败时，仅返回本地检索情况。选「依据资料建待办」时，如果本轮已经给出了明确的待办事项及所需信息，可以直接创建。
 
-工作台通过 SSE 接收运行进度和结束事件，最终回答随运行结果显示。
+发送消息后，工作台立即建立助手消息占位，并通过 SSE 接收真实的文本增量、工具开始、工具结束、运行完成、错误和心跳事件。文本由模型流式分片直接追加，不使用前端定时器模拟。工具调用轮的过程文本会先撤回，只有最终回答会持久化和展示。
 
 在「模型设置 → 公开搜索凭证」填写百度千帆 API Key，点击「测试搜索服务」，通过后保存。百度搜索只收到本轮提取的简短搜索词。答案会区分内部知识库与公开网页，网页引用包含标题、链接、来源域名、证据片段和检索日期。基于公开资料创建的待办可从本轮答案和轨迹查看引用。[百度搜索接口文档](https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs)
 
-API 客户端可以在创建 Run 时提供 UUID `request_id`。同一会话重发同一请求会得到已有运行。连接中断后可通过 `GET /conversations/{conversation_id}/runs/by-request/{request_id}` 查询结果。用户明确发起另一项同名待办时使用新的 UUID。
+API 客户端可以在创建 Run 时提供 UUID `request_id`。同一会话重发同一请求会得到已有运行；若上一轮已被异常中断，则会恢复同一个 Run。连接中断后可通过 `GET /conversations/{conversation_id}/runs/by-request/{request_id}` 查询结果，或订阅其 `/events` SSE。用户明确发起另一项同名待办时使用新的 UUID。
+
+### 流式输出与异常恢复
+
+- `GET /conversations/{conversation_id}/runs/by-request/{request_id}/events` 按 Run 隔离推送 `text_delta`、`text_reset`、`tool_started`、`tool_finished`、`progress`、`error`、`done` 和 `heartbeat`。
+- 运行中通过租约与后台心跳续期。进程异常退出后，新进程启动会把遗留 `running` 收尾为 `interrupted`，会话不再永久阻塞。
+- 同一 `request_id` 重试中断的 Run 会恢复执行；已提交的工具回执和待办按恢复规则复用，不重复写入。
+- 刷新页面后，中断的 Run 会在对应消息下显示原因；若它仍是最近一次运行，可直接「安全重试并恢复本 Run」。
+- 租约失效的旧执行者在写工具和最终提交前会被拒绝，不能覆盖新执行者。
 
 ## 接入硅基流动
 
@@ -63,7 +71,7 @@ KNOWPILOT_DATABASE_URL=postgresql+psycopg://knowpilot:knowpilot@127.0.0.1:55432/
 uv run python -m pytest -q
 ```
 
-可单独运行 `uv run python -m pytest -q tests/test_task_workflow.py tests/test_web_provider.py` 验证隔离业务用例。用 `uv run python -m scripts.evaluate_tasks --repeat 5` 输出可复现的 Mock 评测结果。[验证记录](PROGRESS.md)
+可单独运行 `uv run python -m pytest -q tests/test_streaming.py tests/test_multiturn.py tests/test_recovery.py` 验证流式、多轮与恢复用例。用 `uv run python -m scripts.evaluate_tasks --repeat 5` 输出可复现的 Mock 评测结果。[验证记录](PROGRESS.md)
 
 [架构与 ER 图](docs/ARCHITECTURE.md) · [源码学习路线](docs/INTERVIEW_MAP.md)
 # KnowPilot--ffffk

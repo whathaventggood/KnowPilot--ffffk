@@ -99,9 +99,13 @@ class AgentRun(Base):
     __tablename__ = "agent_runs"
     __table_args__ = (
         UniqueConstraint("conversation_id", "request_id", name="uq_agent_runs_request"),
-        CheckConstraint("status IN ('running', 'completed', 'failed', 'max_steps')", name="status"),
+        CheckConstraint(
+            "status IN ('running', 'completed', 'failed', 'max_steps', 'interrupted')",
+            name="status",
+        ),
         CheckConstraint("(status = 'running') = (ended_at IS NULL)", name="ended_at"),
         Index("ix_agent_runs_conversation_status_id", "conversation_id", "status", "id"),
+        Index("ix_agent_runs_status_lease", "status", "lease_expires_at"),
         Index(
             "uq_agent_runs_running_conversation",
             "conversation_id",
@@ -121,6 +125,9 @@ class AgentRun(Base):
     task_outcome: Mapped[dict[str, Any] | None] = mapped_column(JSON_VALUE)
     error: Mapped[dict[str, str] | None] = mapped_column(JSON_VALUE)
     token_usage: Mapped[dict[str, int] | None] = mapped_column(JSON_VALUE)
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

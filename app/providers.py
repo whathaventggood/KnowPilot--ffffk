@@ -1,7 +1,7 @@
 import hashlib
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -32,11 +32,64 @@ class ChatReply:
     reasoning_content: str | None = None
 
 
+@dataclass(frozen=True)
+class ToolCallDelta:
+    # OpenAI 兼容接口按 index 分片返回工具调用。id、name、arguments 都可能被拆开。
+    index: int
+    id: str | None = None
+    name: str | None = None
+    arguments: str | None = None
+
+
+@dataclass(frozen=True)
+class ChatDelta:
+    # 一次流式增量。文本和工具调用分片分别交付，usage 只可能出现在末尾。
+    content: str | None = None
+    reasoning_content: str | None = None
+    tool_call: ToolCallDelta | None = None
+    usage: dict[str, int] | None = None
+
+
 class ChatProvider(Protocol):
     # 用结构化接口约定聊天供应商需要实现的方法，便于切换真实模型和确定性 Mock。
     def complete(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> ChatReply: ...
+
+    def stream(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> Iterator[ChatDelta]: ...
+
+
+def chat_deltas(
+    provider: ChatProvider, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+) -> Iterator[ChatDelta]:
+    """优先使用供应商的流式接口，兼容仅实现 complete 的确定性测试替身。"""
+    stream = getattr(provider, "stream", None)
+    if callable(stream):
+        yield from stream(messages, tools)
+        return
+    reply = provider.complete(messages, tools)
+    if reply.reasoning_content:
+        yield ChatDelta(reasoning_content=reply.reasoning_content)
+    if reply.content:
+        yield ChatDelta(content=reply.content)
+    for index, call in enumerate(reply.tool_calls):
+        yield ChatDelta(tool_call=ToolCallDelta(index, call.id, call.name, call.arguments))
+    if reply.usage:
+        yield ChatDelta(usage=reply.usage)
+
+
+def _usage_dict(usage: Any) -> dict[str, int] | None:
+    # 只保留非负整数用量字段，供应商新增字段不影响既有统计。
+    if usage is None:
+        return None
+    values = {
+        key: value
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        if isinstance(value := getattr(usage, key, None), int) and value >= 0
+    }
+    return values or None
 
 
 class EmbeddingProvider(Protocol):
@@ -109,18 +162,84 @@ class OpenAIChat:
                 if call.type != "function":
                     raise ValueError("Unsupported tool call type")
                 calls.append(ToolCall(call.id, call.function.name, call.function.arguments))
-            usage = None
-            if response.usage:
-                usage = {
-                    key: value
-                    for key in ("prompt_tokens", "completion_tokens", "total_tokens")
-                    if isinstance(value := getattr(response.usage, key, None), int) and value >= 0
-                } or None
+            usage = _usage_dict(response.usage)
             return ChatReply(
                 message.content, calls, usage, getattr(message, "reasoning_content", None)
             )
         except (AttributeError, IndexError, TypeError, ValueError):
             raise AppError("invalid_model_response", MODEL_RESPONSE_ERROR, 502) from None
+
+    def stream(self, messages, tools) -> Iterator[ChatDelta]:
+        # 开启真正的流式补全。文本、推理片段、工具调用分片和末尾 usage 逐块交给调用方。
+        from openai import APIError, APITimeoutError
+
+        def open_stream(include_usage: bool):
+            options: dict[str, Any] = {"tools": tools, "tool_choice": "auto"} if tools else {}
+            if include_usage:
+                options["stream_options"] = {"include_usage": True}
+            return self.client.chat.completions.create(
+                model=self.model, messages=messages, stream=True, **options
+            )
+
+        try:
+            try:
+                chunks = open_stream(True)
+            except APIError as exc:
+                # 部分兼容端点不支持 stream_options。请求尚未产生增量，去掉该参数重试一次。
+                if getattr(exc, "status_code", None) != 400:
+                    raise
+                chunks = open_stream(False)
+        except APITimeoutError:
+            raise AppError("model_timeout", "The chat model timed out", 504) from None
+        except APIError as exc:
+            raise _provider_error(
+                "model_error", "对话模型", getattr(exc, "status_code", None)
+            ) from None
+
+        try:
+            for chunk in chunks:
+                usage = _usage_dict(getattr(chunk, "usage", None))
+                if usage:
+                    yield ChatDelta(usage=usage)
+                choices = getattr(chunk, "choices", None) or []
+                if not choices:
+                    continue
+                delta = getattr(choices[0], "delta", None)
+                if delta is None:
+                    continue
+                content = getattr(delta, "content", None)
+                reasoning = getattr(delta, "reasoning_content", None)
+                if content is not None and not isinstance(content, str):
+                    raise ValueError("Unsupported streamed content")
+                if reasoning is not None and not isinstance(reasoning, str):
+                    raise ValueError("Unsupported streamed reasoning")
+                if content or reasoning:
+                    yield ChatDelta(content=content, reasoning_content=reasoning)
+                for call in getattr(delta, "tool_calls", None) or []:
+                    index = getattr(call, "index", None)
+                    function = getattr(call, "function", None)
+                    if not isinstance(index, int) or index < 0 or index > 64:
+                        raise ValueError("Invalid tool call index")
+                    identifier = getattr(call, "id", None)
+                    name = getattr(function, "name", None) if function else None
+                    arguments = getattr(function, "arguments", None) if function else None
+                    for value in (identifier, name, arguments):
+                        if value is not None and not isinstance(value, str):
+                            raise ValueError("Invalid tool call fragment")
+                    if identifier or name or arguments:
+                        yield ChatDelta(tool_call=ToolCallDelta(index, identifier, name, arguments))
+        except APITimeoutError:
+            raise AppError("model_timeout", "The chat model timed out", 504) from None
+        except APIError as exc:
+            raise _provider_error(
+                "model_error", "对话模型", getattr(exc, "status_code", None)
+            ) from None
+        except (AttributeError, IndexError, TypeError, ValueError):
+            raise AppError("invalid_model_response", MODEL_RESPONSE_ERROR, 502) from None
+        finally:
+            close = getattr(chunks, "close", None)
+            if callable(close):
+                close()
 
     def close(self) -> None:
         self.client.close()

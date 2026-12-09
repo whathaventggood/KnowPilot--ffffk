@@ -93,7 +93,7 @@ class GraphStore:
     def record_step(self, **step):
         self.steps.append(step)
 
-    def finish(self, _run, status, answer, error):
+    def finish(self, _run, status, answer, error, **_lease):
         return status, answer, error
 
 

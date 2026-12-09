@@ -302,3 +302,11 @@ dialog::backdrop { background: #1c1f2a90; }
 .model-probe-result { margin-top: var(--space-2); color: var(--muted); overflow-wrap: anywhere; }
 .model-probe-result[data-state="ok"] { color: var(--success); }
 .model-probe-result[data-state="error"] { color: var(--danger); }
+
+.stream-status { margin: 0 0 var(--space-1); font-size: var(--type-xs); color: var(--muted); }
+.message.streaming .bubble:empty { display: none; }
+.message.streaming .bubble::after { content: "▍"; color: var(--accent); animation: stream-cursor 1s steps(1) infinite; }
+.stream-error { margin: var(--space-2) 0 0; color: var(--danger); font-size: var(--type-sm); }
+@keyframes stream-cursor { 50% { opacity: 0; } }
+.run-interrupted { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
+.run-interrupted button { justify-self: start; min-height: 26px; font-size: var(--type-xs); }

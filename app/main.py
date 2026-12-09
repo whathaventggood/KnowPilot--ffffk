@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app.agent.events import RunEventBroker
 from app.agent.graph import Agent
 from app.agent.store import RunStore
 from app.agent.tools import Redactor, ToolExecutor, build_registry
@@ -43,7 +44,12 @@ def create_app(
         model_settings_path = Path.cwd() / ".knowpilot-models.json"
     settings = settings or Settings()
 
-    def build(sessions: sessionmaker, active: Settings, cleanup: ExitStack) -> Runtime:
+    def build(
+        sessions: sessionmaker,
+        active: Settings,
+        cleanup: ExitStack,
+        events: RunEventBroker,
+    ) -> Runtime:
         chat_provider = chat
         if chat_provider is None:
             if active.chat_provider == "openai":
@@ -75,7 +81,7 @@ def create_app(
             configured_search = search_client(active)
             cleanup.callback(configured_search.close)
             search_provider = configured_search
-        store = RunStore(sessions, active.history_turns)
+        store = RunStore(sessions, active.history_turns, lease_seconds=active.agent_lease_seconds)
         redactor = Redactor(
             [
                 secret.get_secret_value()
@@ -88,7 +94,9 @@ def create_app(
             ]
         )
         tools = ToolExecutor(build_registry(knowledge, search_provider), store, redactor)
-        return Runtime(sessions, knowledge, Agent(chat_provider, tools, store, active))
+        return Runtime(
+            sessions, knowledge, Agent(chat_provider, tools, store, active, events=events)
+        )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -107,11 +115,19 @@ def create_app(
             sessions = sessionmaker(db)
 
             models = ModelSettings(settings, model_settings_path)
+            events = RunEventBroker()
+            # 新进程接管数据库：上一个进程遗留的 running 一律按异常中断收尾。
+            recovery = RunStore(
+                sessions, settings.history_turns, lease_seconds=settings.agent_lease_seconds
+            )
+            app.state.recovered_runs = recovery.recover_interrupted()
             pool = RuntimePool(
-                lambda active, resources: build(sessions, active, resources), models.current
+                lambda active, resources: build(sessions, active, resources, events),
+                models.current,
             )
             cleanup.callback(pool.close)
             app.state.models = models
+            app.state.events = events
             app.state.runtime_pool = pool
             yield
 

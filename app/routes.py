@@ -1,3 +1,5 @@
+import asyncio
+import json
 from collections.abc import Iterator
 from pathlib import PurePosixPath
 from typing import Annotated
@@ -9,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from app.agent.events import RunEvent, RunEventBroker
 from app.errors import AppError
 from app.model_settings import Channel, ModelsInput, ModelsRead, test_models
 from app.runtime import Runtime
@@ -286,6 +289,14 @@ def run_agent(conversation_id: Id, data: RunCreate, app: App) -> RunRead:
     return app.agent.run(conversation_id, data)
 
 
+@router.get("/conversations/{conversation_id}/runs", tags=["agent"])
+def list_conversation_runs(
+    conversation_id: Id, app: App, limit: Limit = 20, offset: Offset = 0
+) -> Page[RunRead]:
+    # 读取会话内的运行记录，供历史页面展示中断状态与恢复入口。
+    return app.agent.store.list_runs(conversation_id, limit=limit, offset=offset)
+
+
 @router.get("/agent-runs/{run_id}", tags=["agent"])
 def get_run(run_id: Id, app: App) -> RunRead:
     # 读取运行状态、答案、引用和实际创建的任务 ID。
@@ -298,7 +309,11 @@ def get_run_by_request(conversation_id: Id, request_id: UUID, app: App) -> RunRe
 
 
 @router.get("/conversations/{conversation_id}/runs/by-request/{request_id}/events", tags=["agent"])
-def stream_run_events(conversation_id: Id, request_id: UUID, request: Request) -> StreamingResponse:
+async def stream_run_events(
+    conversation_id: Id, request_id: UUID, request: Request
+) -> StreamingResponse:
+    broker: RunEventBroker = request.app.state.events
+
     def read_run() -> RunRead | None:
         with request.app.state.runtime_pool.use() as active:
             try:
@@ -308,23 +323,98 @@ def stream_run_events(conversation_id: Id, request_id: UUID, request: Request) -
                     raise
                 return None
 
+    def frame(event: RunEvent) -> str:
+        data = json.dumps(event.data, ensure_ascii=False, separators=(",", ":"))
+        return f"id: {event.id}\nevent: {event.type}\ndata: {data}\n\n"
+
     async def events():
+        # 先等待 Run 行落库。前端会在 POST 之前建立连接，因此不能只做一次查询。
         yield ": connected\n\n"
-        previous_sequence = None
-        for tick in range(240):
+        result = None
+        for _ in range(150):
             result = await run_in_threadpool(read_run)
-            if result and result.status != "running":
-                yield f"event: done\ndata: {result.model_dump_json()}\n\n"
-                return
-            if result and result.latest_step and result.latest_step.sequence != previous_sequence:
-                previous_sequence = result.latest_step.sequence
-                yield f"event: progress\ndata: {result.latest_step.model_dump_json()}\n\n"
-            elif tick and tick % 20 == 0:
-                yield ": keep-alive\n\n"
-            if result is None and tick >= 20:
+            if result is not None:
                 break
-            await sleep(0.75)
-        yield "event: stream_end\ndata: {}\n\n"
+            await sleep(0.2)
+        if result is None:
+            yield (
+                "event: error\n"
+                'data: {"code": "run_not_found", "message": "尚未找到这次提交的运行记录。"}\n\n'
+            )
+            yield "event: stream_end\ndata: {}\n\n"
+            return
+
+        # 已结束且没有可回放事件的 Run（例如进程重启后）直接由数据库恢复终态。
+        if result.status in {
+            "completed",
+            "failed",
+            "max_steps",
+            "interrupted",
+        } and not broker.has_events(result.id):
+            result = await run_in_threadpool(read_run) or result
+            if result.error:
+                yield f"event: error\ndata: {json.dumps(result.error, ensure_ascii=False, separators=(',', ':'))}\n\n"
+            yield f"event: done\ndata: {result.model_dump_json()}\n\n"
+            return
+
+        after = 0
+        if header := request.headers.get("last-event-id"):
+            try:
+                after = max(0, int(header))
+            except ValueError:
+                after = 0
+        subscription = broker.subscribe(result.id, asyncio.get_running_loop(), after)
+        seen_done = False
+        try:
+            while True:
+                try:
+                    event = await subscription.get(15)
+                except TimeoutError:
+                    if await request.is_disconnected():
+                        return
+                    # 心跳同时兜底检测异常中断：执行线程消失时，租约到期后由数据库状态收尾。
+                    current = await run_in_threadpool(read_run)
+                    if current is not None and current.status in {
+                        "completed",
+                        "failed",
+                        "max_steps",
+                        "interrupted",
+                    }:
+                        if current.error:
+                            yield (
+                                "event: error\n"
+                                f"data: {json.dumps(current.error, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                            )
+                        yield f"event: done\ndata: {current.model_dump_json()}\n\n"
+                        return
+                    yield 'event: heartbeat\ndata: {"status": "running"}\n\n'
+                    continue
+                if event is None:
+                    # 通道已关闭但没有收到 done，回查数据库补齐终态后再结束。
+                    if seen_done:
+                        return
+                    current = await run_in_threadpool(read_run)
+                    if current is not None and current.status in {
+                        "completed",
+                        "failed",
+                        "max_steps",
+                        "interrupted",
+                    }:
+                        if current.error:
+                            yield (
+                                "event: error\n"
+                                f"data: {json.dumps(current.error, ensure_ascii=False, separators=(',', ':'))}\n\n"
+                            )
+                        yield f"event: done\ndata: {current.model_dump_json()}\n\n"
+                    else:
+                        yield "event: stream_end\ndata: {}\n\n"
+                    return
+                yield frame(event)
+                if event.type == "done":
+                    seen_done = True
+                    return
+        finally:
+            subscription.close()
 
     return StreamingResponse(
         events(),

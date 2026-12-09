@@ -17,7 +17,7 @@ from pydantic import (
 MAX_DOCUMENT_CHARS = 60_000
 TaskStatus = Literal["pending", "in_progress", "completed"]
 DocumentFormat = Literal["text", "markdown"]
-RunStatus = Literal["running", "completed", "failed", "max_steps"]
+RunStatus = Literal["running", "completed", "failed", "max_steps", "interrupted"]
 RunIntent = Literal["answer", "direct_task", "knowledge_task"]
 RecordId = Annotated[int, Field(ge=1, le=2_147_483_647)]
 
@@ -273,6 +273,7 @@ class RunRead(ReadModel):
     web_candidates: list[WebCitation] = Field(default_factory=list)
     created_task_ids: list[int] = Field(default_factory=list)
     intent: RunIntent | None = None
+    request_id: UUID | None = None
     task_outcome: TaskOutcome | None = None
     latest_step: RunProgress | None = None
 

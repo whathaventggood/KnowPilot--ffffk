@@ -151,10 +151,15 @@ def test_clear_knowledge_task_creates_two_personal_todos_and_can_be_replayed(
         assert response.headers["content-type"].startswith("text/event-stream")
         events = list(response.iter_lines())
     assert "event: done" in events
-    assert (
-        json.loads(next(line[6:] for line in events if line.startswith("data: ")))["id"]
-        == created["id"]
-    )
+    done = None
+    event_name = None
+    for line in events:
+        if line.startswith("event: "):
+            event_name = line[7:]
+        elif line.startswith("data: ") and event_name == "done":
+            done = json.loads(line[6:])
+    assert done is not None
+    assert done["id"] == created["id"]
 
 
 def test_irrelevant_local_hit_can_trigger_public_search_for_grounded_task(
@@ -389,13 +394,26 @@ def test_web_failure_and_private_request_are_distinct(workflow, public_search, m
     assert public_search.queries == ["公开竞赛报名"]
 
 
-def test_factual_question_checks_local_first_even_when_model_tries_to_answer_directly(
+def test_ordinary_chat_answer_is_not_force_overridden_by_rag(workflow, public_search, monkeypatch):
+    client, chat, _, path = workflow
+    monkeypatch.setattr(KnowledgeService, "search_with_details", lambda *_: SearchResult([]))
+    chat.replies = [ChatReply("普通对话可以直接回答，不需要检索。")]
+    result = run(client, path, intent="answer", message="你好，随便聊聊今天的心情")
+    # 普通对话不再由后端强制注入检索调用，模型回答也不会被知识库未命中文案覆盖。
+    assert result["answer"] == "普通对话可以直接回答，不需要检索。"
+    assert not public_search.queries
+    assert len(chat.requests) == 1
+    steps = client.get(f"/agent-runs/{result['id']}/steps").json()
+    assert [step for step in steps if step["kind"] == "tool"] == []
+
+
+def test_live_public_question_still_reaches_web_search_after_local_miss(
     workflow, public_search, monkeypatch
 ):
     client, chat, _, path = workflow
     monkeypatch.setattr(KnowledgeService, "search_with_details", lambda *_: SearchResult([]))
     chat.replies = [
-        ChatReply("根据印象，比赛可能很快开始。"),
+        call("search_knowledge", "local", query="公开竞赛报名"),
         ChatReply("报名须在 2027 年 1 月 1 日前提交 [W1]。[W99]"),
     ]
     result = run(client, path, intent="answer", message="帮我查询有关公开竞赛的信息")
@@ -578,3 +596,40 @@ def test_keyword_fallback_is_visible_on_successful_creation(workflow, monkeypatc
     assert "关键词检索" in result["task_outcome"]["notices"][0]
     trace = client.get(f"/agent-runs/{result['id']}/steps").json()
     assert trace[1]["result"]["retrieval_fallback"]["code"] == "embedding_timeout"
+
+
+def test_unused_local_hit_on_public_question_triggers_web_fallback(
+    workflow, public_search, monkeypatch
+):
+    client, chat, _, path = workflow
+    monkeypatch.setattr(KnowledgeService, "search_with_details", lambda *_: SearchResult([HIT]))
+    chat.replies = [
+        call("search_knowledge", "local", query="公开竞赛报名"),
+        ChatReply("本地片段与问题无关，无法回答。"),
+        ChatReply("报名截止日期为 2027-01-01 [W1]。"),
+    ]
+    result = run(client, path, intent="answer", message="帮我查询公开竞赛的信息")
+    assert public_search.queries == ["公开竞赛"]
+    assert "以下根据公开网页整理" in result["answer"]
+    assert result["web_citations"][0]["citation"] == "[W1]"
+    steps = client.get(f"/agent-runs/{result['id']}/steps").json()
+    assert [step["tool_name"] for step in steps if step["kind"] == "tool"] == [
+        "search_knowledge",
+        "search_web",
+    ]
+    assert len(chat.requests) == 3
+
+
+def test_weak_local_hit_cannot_block_public_web_fallback(workflow, public_search, monkeypatch):
+    client, chat, _, path = workflow
+    weak = HIT.model_copy(update={"similarity": 0.28})
+    monkeypatch.setattr(KnowledgeService, "search_with_details", lambda *_: SearchResult([weak]))
+    chat.replies = [
+        call("search_knowledge", "local", query="展览信息"),
+        ChatReply("只有一条无关片段 [D1#R1#C0]，无法确认展期。"),
+        ChatReply("公开公告显示展期为 2027-01-01 [W1]。"),
+    ]
+    result = run(client, path, intent="answer", message="帮我查询公开展览的信息")
+    assert public_search.queries == ["公开展览"]
+    assert result["web_citations"][0]["citation"] == "[W1]"
+    assert "以下根据公开网页整理" in result["answer"]

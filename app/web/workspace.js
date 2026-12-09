@@ -3,7 +3,15 @@
 const $ = (selector) => document.querySelector(selector);
 const PAGE_SIZE = 20;
 const titles = { chat: "Agent 对话", knowledge: "知识库", tasks: "待办", settings: "模型设置" };
-const runLabels = { running: "运行中", completed: "已完成", failed: "失败", max_steps: "达到步数上限" };
+const runLabels = { running: "运行中", completed: "已完成", failed: "失败", max_steps: "达到步数上限", interrupted: "异常中断" };
+const toolLabels = {
+  search_knowledge: "知识库检索",
+  search_web: "联网搜索",
+  create_task: "待办写入",
+  report_missing_evidence: "证据判断",
+  list_tasks: "待办查询",
+  get_task: "待办查询",
+};
 const stepLabels = { succeeded: "成功", rejected: "拒绝", failed: "失败" };
 const taskLabels = { pending: "待处理", in_progress: "进行中", completed: "已完成" };
 const defaultTrace = "发送消息后，这里会显示模型调用、工具结果和文档引用。";
@@ -173,6 +181,38 @@ function scrollChat() {
   if (view === "chat") $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
 }
 
+async function annotateInterruptedRuns(item, runRows) {
+  let page;
+  try {
+    page = await api(`/conversations/${item.id}/runs?limit=50`);
+  } catch {
+    return;
+  }
+  const latestId = page.items[0]?.id;
+  for (const run of page.items) {
+    if (run.status !== "interrupted" || !run.error) continue;
+    const row = runRows.get(run.id);
+    if (!row || row.querySelector(".run-interrupted")) continue;
+    const card = element("div", "run-interrupted");
+    card.append(element("p", "stream-error", run.error.message || "上一轮执行被异常中断。"));
+    if (run.id === latestId && run.request_id) {
+      const message = row.querySelector(".bubble")?.textContent || "";
+      card.append(button("安全重试并恢复本 Run", () => {
+        if (sending) return;
+        uncertainRequests.set(item.id, {
+          id: run.request_id, message, intent: run.intent || "answer",
+        });
+        $("#message").value = message;
+        setIntent(run.intent || "answer");
+        $("#compose").requestSubmit();
+      }));
+    } else {
+      card.append(element("p", "muted", "该轮已结束，可重新发送新的请求。"));
+    }
+    row.append(card);
+  }
+}
+
 async function selectSession(item) {
   if (sending) return;
   showView("chat");
@@ -187,15 +227,21 @@ async function selectSession(item) {
   traceText(defaultTrace);
   setRunState("加载历史");
   let offset = 0;
+  const runRows = new Map();
   try {
     while (conversation === item) {
       const page = await api(`/conversations/${item.id}/messages?limit=100&offset=${offset}`);
       if (conversation !== item) return;
-      for (const message of page.items) addMessage(message.role, message.content, message.run_id, true);
+      for (const message of page.items) {
+        const row = addMessage(message.role, message.content, message.run_id, true);
+        if (message.role === "user" && message.run_id) runRows.set(message.run_id, row);
+      }
       if (page.items.length < 100) break;
       offset += page.items.length;
     }
     if (conversation === item) {
+      await annotateInterruptedRuns(item, runRows);
+      if (conversation !== item) return;
       $("#welcome").hidden = $("#messages").childElementCount > 0;
       setRunState("就绪");
     }
@@ -391,31 +437,48 @@ function renderRunDetails(row, run, message) {
   if (details.childElementCount) row.append(details);
 }
 
-function showProgress(run) {
-  const step = run.latest_step;
+function showProgressStep(step) {
   if (!step) return;
-  const names = {
-    search_knowledge: "知识库检索",
-    search_web: "联网搜索",
-    create_task: "待办写入",
-    report_missing_evidence: "证据判断",
-    list_tasks: "待办查询",
-    get_task: "待办查询",
-  };
-  const name = step.kind === "model" ? "模型调用" : names[step.tool_name] || "工具调用";
-  setRunState(`运行中 · ${name}${stepLabels[step.status] || ""}`);
+  const name = step.kind === "model" ? "模型调用" : toolLabels[step.tool_name] || "工具调用";
+  const status = step.status === "succeeded" ? "" : stepLabels[step.status] || "";
+  setRunState(`运行中 · ${name}${status}`);
 }
 
-function monitorRun(path) {
+function showProgress(run) {
+  showProgressStep(run.latest_step);
+}
+
+function monitorRun(path, handlers) {
   const events = new EventSource(`${path}/events`);
-  events.addEventListener("progress", event => showProgress({ latest_step: JSON.parse(event.data) }));
-  events.addEventListener("done", () => events.close());
+  const listen = (name, action) => events.addEventListener(name, event => {
+    if (typeof event.data !== "string") return;
+    try {
+      action(JSON.parse(event.data));
+    } catch {
+      // 忽略无法解析的单条事件，连接仍可继续消费后续增量。
+    }
+  });
+  listen("text_delta", handlers.text);
+  listen("text_reset", handlers.reset);
+  listen("tool_started", handlers.toolStarted);
+  listen("tool_finished", handlers.toolFinished);
+  listen("progress", showProgressStep);
+  listen("heartbeat", handlers.heartbeat);
+  listen("error", handlers.serverError);
+  listen("done", run => {
+    handlers.done(run);
+    events.close();
+  });
   events.addEventListener("stream_end", () => events.close());
+  events.addEventListener("error", event => {
+    // 服务端业务错误事件带 data；这里只处理浏览器连接层错误。
+    if (typeof event.data !== "string") handlers.connectionError?.();
+  });
   return events;
 }
 
 async function waitForRun(path, run) {
-  for (let attempt = 0; run.status === "running" && attempt < 90; attempt++) {
+  for (let attempt = 0; run.status === "running" && attempt < 120; attempt++) {
     showProgress(run);
     await new Promise(resolve => setTimeout(resolve, 1200));
     run = await api(path);
@@ -450,6 +513,48 @@ async function showTrace(id, initialRun) {
   }
 }
 
+function assistantPlaceholder() {
+  $("#welcome").hidden = true;
+  const row = element("article", "message assistant streaming");
+  const header = element("div", "message-header", "KnowPilot");
+  const status = element("p", "stream-status", "正在连接模型…");
+  const bubble = element("p", "bubble", "");
+  row.append(header, status, bubble);
+  $("#messages").append(row);
+  scrollChat();
+  return { row, header, bubble, status, text: "", finalized: false, done: false };
+}
+
+function finalizeAssistant(placeholder, run, pending, message) {
+  if (!placeholder || placeholder.done) return;
+  placeholder.done = true;
+  const answer = run.answer || "";
+  placeholder.bubble.textContent = answer;
+  placeholder.status.remove();
+  placeholder.row.classList.remove("streaming");
+  placeholder.row.classList.add("finished");
+  if (!placeholder.header.querySelector("button")) {
+    placeholder.header.append(button(`轨迹 #${run.id}`, () => showTrace(run.id)));
+  }
+  if (pending && !pending.querySelector(".message-header button")) {
+    pending.querySelector(".message-header").append(button(`轨迹 #${run.id}`, () => showTrace(run.id)));
+  }
+  if (run.error && run.status !== "completed") {
+    placeholder.row.append(element("p", "stream-error", run.error.message || run.error.code));
+  }
+  if (answer || run.task_outcome || run.citations?.length || run.web_citations?.length) {
+    renderRunDetails(placeholder.row, run, message);
+  }
+  if (run.error && !run.task_outcome) notice(run.error.message || run.error.code, true);
+  const taskState = run.task_outcome?.status;
+  const labels = { created: "已创建待办", partial: "部分完成", not_created: "未创建待办" };
+  setRunState(labels[taskState] || runLabels[run.status] || run.status,
+    taskState ? taskState === "not_created" : run.status !== "completed");
+  scrollChat();
+  void showTrace(run.id, run);
+  if (run.created_task_ids?.length) void tasks.load().catch(() => {});
+}
+
 async function submitMessage() {
   const input = $("#message");
   const mode = $("#compose-mode");
@@ -462,9 +567,18 @@ async function submitMessage() {
   mode.disabled = true;
   $("#new-session").disabled = true;
   let pending;
+  let placeholder;
   let requestId;
+  let requestPath;
   let monitor;
+  let settled = false;
+  let streamError = null;
   ++traceRequest;
+  const finish = (run) => {
+    if (settled) return;
+    settled = true;
+    finalizeAssistant(placeholder, run, pending, message);
+  };
   try {
     if (!conversation) {
       conversation = await api("/conversations", { method: "POST", json: { title: Array.from(message).slice(0, 36).join("") } });
@@ -472,6 +586,8 @@ async function submitMessage() {
       void sessions.load();
     }
     pending = addMessage("user", message);
+    // 发送后立即出现助手占位，后续只追加服务端真实 SSE 增量。
+    placeholder = assistantPlaceholder();
     setRunState(intent === "direct_task" ? "正在处理待办" : "等待模型响应");
     traceText("等待 Agent 返回执行结果…");
     const path = `/conversations/${conversation.id}/runs`;
@@ -479,13 +595,49 @@ async function submitMessage() {
     requestId = previous?.message === message && previous.intent === intent
       ? previous.id : crypto.randomUUID();
     uncertainRequests.set(conversation.id, { id: requestId, message, intent });
-    const requestPath = `${path}/by-request/${requestId}`;
-    monitor = monitorRun(requestPath);
+    requestPath = `${path}/by-request/${requestId}`;
+    monitor = monitorRun(requestPath, {
+      text(data) {
+        if (typeof data.text !== "string") return;
+        placeholder.text += data.text;
+        placeholder.bubble.textContent = placeholder.text;
+        placeholder.status.textContent = "正在生成回答…";
+        placeholder.row.classList.add("streaming");
+        scrollChat();
+      },
+      reset() {
+        placeholder.text = "";
+        placeholder.bubble.textContent = "";
+      },
+      toolStarted(data) {
+        const label = toolLabels[data.tool_name] || "工具调用";
+        placeholder.status.textContent = `正在执行：${label}`;
+        setRunState(`运行中 · ${label}`);
+      },
+      toolFinished(data) {
+        const label = toolLabels[data.tool_name] || "工具调用";
+        placeholder.status.textContent = data.error
+          ? `${label}失败：${data.error.message || data.error.code}`
+          : `已完成：${label}`;
+      },
+      heartbeat() {},
+      serverError(data) {
+        streamError = data;
+        placeholder.status.textContent = data.message || data.code || "执行出错";
+      },
+      done(run) {
+        finish(run);
+      },
+      connectionError() {
+        if (!settled) placeholder.status.textContent = "连接中断，正在确认结果…";
+      },
+    });
     const response = await api(path, {
       method: "POST", json: {
         message, allow_write: allowWrite, intent, request_id: requestId,
       },
     }).catch(async (error) => {
+      // 网络或 5xx 不代表 Run 未创建。用同一请求编号查询服务端结果。
       if (error.status && error.status < 500) throw error;
       try {
         return await api(requestPath);
@@ -494,24 +646,37 @@ async function submitMessage() {
       }
     });
     const run = await waitForRun(requestPath, response);
+    finish(run);
     uncertainRequests.delete(conversation.id);
-    pending.remove();
-    pending = null;
-    addMessage("user", message, run.id);
-    if (run.answer) renderRunDetails(addMessage("assistant", run.answer, run.id), run, message);
-    if (run.error && !run.task_outcome) notice(run.error.message || run.error.code, true);
     input.value = "";
-    const taskState = run.task_outcome?.status;
-    const labels = { created: "已创建待办", partial: "部分完成", not_created: "未创建待办" };
-    setRunState(labels[taskState] || runLabels[run.status] || run.status,
-      taskState ? taskState === "not_created" : run.status !== "completed");
-    await showTrace(run.id, run);
-    if (view === "tasks" && run.created_task_ids.length) await tasks.load();
   } catch (error) {
-    pending?.remove();
+    if (settled) {
+      // SSE 已确认完成，POST 连接错误不应把已完成的消息判为失败。
+      input.value = "";
+      return;
+    }
+    if (placeholder) {
+      placeholder.status.textContent = streamError?.message || "连接中断，结果待确认";
+      placeholder.row.classList.remove("streaming");
+      const recover = button("查询本次结果", async () => {
+        try {
+          const run = await api(requestPath);
+          if (run.status === "running") {
+            notice("任务仍在执行，请稍后再查询。");
+            return;
+          }
+          uncertainRequests.delete(conversation.id);
+          finish(run);
+          recover.remove();
+        } catch (failure) {
+          notice(failure.message, true);
+        }
+      });
+      placeholder.row.append(recover);
+    }
     if (requestId && error.status && error.status < 500) uncertainRequests.delete(conversation.id);
     setRunState("未取得响应", true);
-    traceText("可重新发送同一条请求查询结果，或打开会话检查服务器记录。");
+    traceText("连接中断。可用同一操作重试，服务端会按请求编号恢复或复用结果。");
     $("#welcome").hidden = $("#messages").childElementCount > 0;
     throw error;
   } finally {

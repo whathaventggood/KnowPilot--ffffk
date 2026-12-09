@@ -39,6 +39,8 @@ class Settings(BaseSettings):
 
     agent_max_rounds: int = Field(default=5, ge=1, le=12)
     agent_max_tool_calls: int = Field(default=12, ge=1, le=32)
+    agent_lease_seconds: float = Field(default=120, ge=30, le=600)
+    agent_evidence_similarity: float = Field(default=0.5, ge=-1, le=1)
     history_turns: int = Field(default=6, ge=0, le=20)
     time_zone: str = "Asia/Shanghai"
 
